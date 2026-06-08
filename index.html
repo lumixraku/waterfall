@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Waterfall shader</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #444; overflow: hidden;
+               font-family: ui-sans-serif, system-ui, sans-serif; color: #ddd; }
+  #stage { width: 100vw; height: 100vh; display: block; }
+  /* layer-isolation mode renders a centered square card so screenshots are clean */
+  body.layer-mode { display: grid; place-items: center; background: #444; }
+  body.layer-mode #stage { width: 800px; height: 800px; }
+  #hint { position: fixed; left: 12px; bottom: 10px; font-size: 12px; opacity: .6;
+          pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="hint">waterfall — layered shader after @ushadersbible</div>
+<script type="x-shader/x-vertex" id="vs">
+attribute vec2 a_pos;
+void main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }
+</script>
+
+<script type="x-shader/x-fragment" id="fs">
+precision highp float;
+uniform vec2  u_res;
+uniform float u_time;
+// 0 = final composite, 1..10 = isolate a single layer over the base.
+uniform int   u_layer;
+
+// ---------- hashes & noise ----------
+float hash11(float p){
+    p = fract(p * 0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return fract(p);
+}
+float hash21(vec2 p){
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+float noise1(float x){
+    float i = floor(x);
+    float f = fract(x);
+    float u = f * f * (3.0 - 2.0 * f);
+    return mix(hash11(i), hash11(i + 1.0), u);
+}
+float noise2(vec2 p){
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// vertical streaks: stretch noise on Y, scroll downward over time.
+// uv.y here is top=0, bottom=1, so subtracting time makes the pattern fall.
+float streaks(vec2 uv, float xFreq, float yStretch, float speed, float seed){
+    vec2 p = vec2(uv.x * xFreq + seed,
+                  uv.y * yStretch - u_time * speed + seed * 3.7);
+    return noise2(p);
+}
+
+// soft Y mask, 1 between (lo, hi) with smooth fade outside (fade)
+float bandMask(float y, float lo, float hi, float fade){
+    return smoothstep(lo - fade, lo + fade, y) *
+           (1.0 - smoothstep(hi - fade, hi + fade, y));
+}
+
+void main(){
+    // square uv centered, fit-to-min so the waterfall is not stretched
+    vec2 uv = (gl_FragCoord.xy - 0.5 * u_res) / min(u_res.x, u_res.y);
+    uv += 0.5;                          // recenter to 0..1-ish square
+    uv.y = 1.0 - uv.y;                  // y down so we can think top-to-bottom
+
+    // outside-the-water tint (dark stage like the video)
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+        gl_FragColor = vec4(vec3(0.27), 1.0);
+        return;
+    }
+
+    float t = u_time;
+
+    // ----- base color: light yellow-green at top, deeper green at bottom -----
+    vec3 topCol = vec3(0.80, 0.86, 0.55);
+    vec3 botCol = vec3(0.55, 0.69, 0.41);
+    vec3 col    = mix(topCol, botCol, uv.y);
+
+    // ----- light shadow (broad mid-tone columns over most of the height) -----
+    if (u_layer == 0 || u_layer == 2) {
+        float s   = streaks(uv, 12.0, 2.4, 0.85, 22.7);
+        float m   = smoothstep(0.05, 0.45, uv.y);
+        float msk = smoothstep(0.52, 0.58, s) * m;
+        col = mix(col, vec3(0.50, 0.59, 0.36), msk * 0.55);
+    }
+
+    // ----- mid shadow (narrower, darker columns, more towards bottom) -----
+    if (u_layer == 0 || u_layer == 3) {
+        float s   = streaks(uv, 22.0, 3.2, 0.70, 11.3);
+        float m   = smoothstep(0.30, 0.82, uv.y);
+        float msk = smoothstep(0.55, 0.61, s) * m;
+        col = mix(col, vec3(0.27, 0.40, 0.27), msk * 0.7);
+    }
+
+    // ----- dark shadow (thin sharp teeth poking up above the splash) -----
+    if (u_layer == 0 || u_layer == 4) {
+        float s   = streaks(uv, 30.0, 6.0, 0.55, 0.0);
+        float m   = smoothstep(0.65, 0.84, uv.y);
+        float msk = smoothstep(0.58, 0.62, s) * m;
+        col = mix(col, vec3(0.10, 0.20, 0.16), msk * 0.85);
+    }
+
+    // ----- foam speed (fast thin bright highlights, top-biased) -----
+    if (u_layer == 0 || u_layer == 5) {
+        float s   = streaks(uv, 45.0, 1.4, 1.8, 33.1);
+        float m   = smoothstep(0.90, 0.30, uv.y);
+        float msk = smoothstep(0.66, 0.72, s) * m;
+        col = mix(col, vec3(1.0), msk * 0.55);
+    }
+
+    // ----- foam (slow broad white strands across full height) -----
+    if (u_layer == 0 || u_layer == 6) {
+        float s   = streaks(uv, 6.5, 1.8, 0.30, 44.9);
+        float msk = smoothstep(0.60, 0.66, s);
+        col = mix(col, vec3(1.0), msk * 0.50);
+    }
+
+    // ----- mid reflection (sharp wavy horizontal band of bright droplets) -----
+    if (u_layer == 0 || u_layer == 7) {
+        float wave = 0.40
+                   + 0.04 * sin(uv.x * 5.5 + t * 0.4)
+                   + 0.03 * noise1(uv.x * 3.0 + t * 0.25);
+        float band = 1.0 - smoothstep(0.0, 0.05, abs(uv.y - wave));
+        float s    = streaks(uv, 42.0, 8.0, 1.0, 55.5);
+        float msk  = smoothstep(0.58, 0.66, s) * band;
+        col = mix(col, vec3(1.0), msk);
+    }
+
+    // ----- top reflection (a few tiny bright droplets along the upper rim) -----
+    if (u_layer == 0 || u_layer == 8) {
+        float m   = smoothstep(0.10, 0.0, uv.y);
+        float s   = streaks(uv, 32.0, 14.0, 0.25, 66.6);
+        float msk = smoothstep(0.70, 0.76, s) * m;
+        col = mix(col, vec3(1.0), msk);
+    }
+
+    // ----- splash foam at the bottom (noise-shaped wavy edge, narrow) -----
+    if (u_layer == 0 || u_layer == 9) {
+        float edge = 0.88
+                   + 0.035 * noise1(uv.x * 4.5 + t * 0.5)
+                   + 0.015 * noise1(uv.x * 14.0 - t * 0.2);
+        float foam = smoothstep(edge - 0.015, edge + 0.005, uv.y);
+        col = mix(col, vec3(0.96, 1.00, 0.92), foam);
+    }
+
+    // ----- sparkles (small, scattered, only mid water) -----
+    if (u_layer == 0 || u_layer == 10) {
+        // densify grid then keep just the centers as round-ish points
+        vec2 g = uv * vec2(120.0, 160.0);
+        vec2 gi = floor(g);
+        vec2 gf = fract(g) - 0.5;
+        float r = length(gf);
+        float hit = step(0.994, hash21(gi + floor(t * 5.0)));
+        float dot = smoothstep(0.16, 0.06, r) * hit;
+        float m   = bandMask(uv.y, 0.28, 0.78, 0.06);
+        col += dot * 0.9 * m;
+    }
+
+    // subtle vignette so the canvas reads like the reference
+    vec2 d = (gl_FragCoord.xy / u_res - 0.5) * 1.4;
+    col *= 1.0 - 0.15 * dot(d, d);
+
+    gl_FragColor = vec4(col, 1.0);
+}
+</script>
+
+<script>
+(() => {
+  const canvas = document.getElementById('stage');
+  const gl = canvas.getContext('webgl', { antialias: true });
+  if (!gl) { document.body.innerHTML = '<p style="padding:1em">WebGL not available.</p>'; return; }
+
+  const compile = (type, src) => {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(sh) || 'shader compile failed');
+    }
+    return sh;
+  };
+  const vs = compile(gl.VERTEX_SHADER,   document.getElementById('vs').textContent);
+  const fs = compile(gl.FRAGMENT_SHADER, document.getElementById('fs').textContent);
+
+  const prog = gl.createProgram();
+  gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    throw new Error(gl.getProgramInfoLog(prog) || 'link failed');
+  }
+  gl.useProgram(prog);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER,
+    new Float32Array([-1,-1,  1,-1, -1, 1,  -1, 1,  1,-1,  1, 1]),
+    gl.STATIC_DRAW);
+  const aPos = gl.getAttribLocation(prog, 'a_pos');
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+  const uRes   = gl.getUniformLocation(prog, 'u_res');
+  const uTime  = gl.getUniformLocation(prog, 'u_time');
+  const uLayer = gl.getUniformLocation(prog, 'u_layer');
+
+  const params = new URLSearchParams(location.search);
+  const layer  = Math.max(0, Math.min(10, parseInt(params.get('layer') || '0', 10) || 0));
+  const labels = ['final', 'base', 'light shadow', 'mid shadow', 'dark shadow',
+                  'foam speed', 'foam', 'mid reflection', 'top reflection',
+                  'splash', 'sparkles'];
+  document.getElementById('hint').textContent =
+    `waterfall — layer ${layer}: ${labels[layer]}`;
+  if (params.has('layer')) document.body.classList.add('layer-mode');
+
+  const resize = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width  = Math.floor(canvas.clientWidth  * dpr);
+    canvas.height = Math.floor(canvas.clientHeight * dpr);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+  };
+  window.addEventListener('resize', resize);
+  resize();
+
+  const start = performance.now();
+  const frame = () => {
+    const t = (performance.now() - start) / 1000;
+    gl.uniform2f(uRes, canvas.width, canvas.height);
+    gl.uniform1f(uTime, t);
+    gl.uniform1i(uLayer, layer);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    requestAnimationFrame(frame);
+  };
+  frame();
+})();
+</script>
+</body>
+</html>
